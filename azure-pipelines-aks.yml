@@ -1,0 +1,112 @@
+# Azure DevOps multi-stage pipeline: build Docker images, push to ACR, deploy to AKS via Helm
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - backend/**
+      - frontend/**
+      - deploy/**
+
+variables:
+  # ACR and service connection details
+  acrName: 'acrmernn8hpba'
+  acrLoginServer: '$(acrName).azurecr.io'
+  dockerRegistryServiceConnection: 'acr-acrmernn8hpba'   # Service connection to ACR (Docker Registry)
+  azureSubscription: 'azure_mern_connection'      # Azure Resource Manager service connection
+  aksResourceGroup: 'rg-mern-core'       # RG that contains the AKS cluster
+  aksClusterName: 'aks-mern'         # AKS cluster name
+  k8sNamespace: 'mern-shop'
+  ingressHost: 'mern-shop.48.193.8.46.nip.io'            # Updated with real LoadBalancer IP
+  imageTag: '$(Build.BuildId)'
+
+stages:
+  - stage: Build_Push
+    displayName: Build and Push images
+    jobs:
+      - job: docker
+        displayName: Build and push to ACR
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - task: Docker@2
+            displayName: Build+Push backend
+            inputs:
+              command: buildAndPush
+              containerRegistry: '$(dockerRegistryServiceConnection)'
+              repository: 'mern-ecommerce/backend'
+              Dockerfile: 'backend/Dockerfile'
+              buildContext: 'backend'
+              tags: |
+                $(imageTag)
+                latest
+
+          - task: Docker@2
+            displayName: Build+Push frontend
+            inputs:
+              command: buildAndPush
+              containerRegistry: '$(dockerRegistryServiceConnection)'
+              repository: 'mern-ecommerce/frontend'
+              Dockerfile: 'frontend/Dockerfile'
+              buildContext: 'frontend'
+              buildArguments: |
+                REACT_APP_BASE_URL=/api
+              tags: |
+                $(imageTag)
+                latest
+
+  - stage: Deploy
+    displayName: Deploy to AKS with Helm
+    dependsOn: Build_Push
+    jobs:
+      - job: helm
+        displayName: Helm upgrade/install
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - task: HelmInstaller@1
+            displayName: Install Helm 3
+            inputs:
+              helmVersionToInstall: '3.14.0'
+
+          - task: AzureCLI@2
+            displayName: AKS login + namespace + secrets + helm upgrade
+            inputs:
+              azureSubscription: '$(azureSubscription)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                echo "Logging into AKS..."
+                az aks get-credentials -g "$(aksResourceGroup)" -n "$(aksClusterName)" --overwrite-existing
+
+                echo "Ensure namespace exists"
+                kubectl create namespace "$(k8sNamespace)" --dry-run=client -o yaml | kubectl apply -f -
+
+                echo "Apply backend secrets from pipeline variables (override from KeyVault if you prefer)"
+                # Expected variables: MONGO_URI, SECRET_KEY, ORIGIN (should match your ingress host)
+                kubectl -n "$(k8sNamespace)" create secret generic mern-secrets \
+                  --from-literal=MONGO_URI="${MONGO_URI:-}" \
+                  --from-literal=SECRET_KEY="${SECRET_KEY:-change_me}" \
+                  --from-literal=COOKIE_EXPIRATION_DAYS="${COOKIE_EXPIRATION_DAYS:-7}" \
+                  --from-literal=OTP_EXPIRATION_TIME="${OTP_EXPIRATION_TIME:-300000}" \
+                  --from-literal=PASSWORD_RESET_TOKEN_EXPIRATION="${PASSWORD_RESET_TOKEN_EXPIRATION:-15m}" \
+                  --dry-run=client -o yaml | kubectl apply -f -
+
+                echo "Helm upgrade/install"
+                helm upgrade --install mern-shop ./deploy/helm/mern-shop \
+                  --namespace "$(k8sNamespace)" \
+                  --set backend.image.repository="$(acrLoginServer)/mern-ecommerce/backend" \
+                  --set backend.image.tag="$(imageTag)" \
+                  --set backend.env.origin="http://$(ingressHost)" \
+                  --set frontend.image.repository="$(acrLoginServer)/mern-ecommerce/frontend" \
+                  --set frontend.image.tag="$(imageTag)" \
+                  --set ingress.enabled=true \
+                  --set ingress.host="$(ingressHost)"

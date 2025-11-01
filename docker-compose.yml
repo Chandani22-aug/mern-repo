@@ -1,0 +1,51 @@
+services:
+  mongo:
+    image: mongo:6
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      # Make sure this matches your frontend port exposed by nginx service
+      - ORIGIN=http://localhost:8080
+      - MONGO_URI=mongodb://mongo:27017/mern_ecommerce
+      # Auth / security settings
+      - SECRET_KEY=dev_super_secret_key_change_me
+      - LOGIN_TOKEN_EXPIRATION=7d
+      - PASSWORD_RESET_TOKEN_EXPIRATION=15m
+      - COOKIE_EXPIRATION_DAYS=7
+      - OTP_EXPIRATION_TIME=300000
+      - PRODUCTION=false
+      # Add any other secrets you use, for example:
+      # - JWT_SECRET=changeme
+      # - EMAIL_USER=...
+      # - EMAIL_PASS=...
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./backend/uploads:/app/uploads
+    depends_on:
+      - mongo
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # Browser will call backend on localhost:8001 (host mapped to container 8000)
+        REACT_APP_BASE_URL: "http://localhost:8001"
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  mongo-data:

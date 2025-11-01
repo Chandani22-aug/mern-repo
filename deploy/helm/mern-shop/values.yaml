@@ -1,0 +1,41 @@
+# Default values for mern-shop.
+
+namespace: mern-shop
+
+replicaCount: 1
+
+backend:
+  image:
+    repository: REPLACE_ME/backend
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8000
+  env:
+    production: "true"
+    # ORIGIN should be the external URL for the frontend (scheme://host)
+    origin: "http://localhost"
+  resources: {}
+
+frontend:
+  image:
+    repository: REPLACE_ME/frontend
+    tag: latest
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 80
+  resources: {}
+
+ingress:
+  enabled: true
+  className: nginx
+  host: mern-shop.48.193.8.46.nip.io
+  tls:
+    enabled: false
+    secretName: ""
+  annotations: {}
+
+# Name of the k8s secret that holds sensitive backend envs (MONGO_URI, SECRET_KEY, etc.)
+secretName: mern-secrets
